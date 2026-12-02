@@ -10,12 +10,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.krdrx.chargingmonitor.MainActivity
@@ -36,19 +41,26 @@ class ChargingMonitorService : Service() {
     private val dao by lazy { ChargingDatabase.get(this).chargingSessionDao() }
     private var receiverRegistered = false
 
-    // Pelacakan notifikasi per sesi agar tidak berulang & tidak retroaktif
     private var notified80InSession = false
     private var notified100InSession = false
     private var alarmTriggeredInSession = false
     private var activeAlarmRingtone: Ringtone? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
 
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_POWER_CONNECTED -> serviceScope.launch { onPowerConnected() }
                 Intent.ACTION_POWER_DISCONNECTED -> serviceScope.launch { onPowerDisconnected() }
-                Intent.ACTION_BATTERY_CHANGED -> onBatteryChanged(intent)
+                Intent.ACTION_BATTERY_CHANGED -> evaluateBatteryThresholds(intent)
                 ACTION_STOP_ALARM -> stopAlarmSound()
+                ACTION_REFRESH_ALARM_CONFIG -> {
+                    alarmTriggeredInSession = false
+                    val stickyIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    if (stickyIntent != null) {
+                        evaluateBatteryThresholds(stickyIntent)
+                    }
+                }
             }
         }
     }
@@ -67,6 +79,7 @@ class ChargingMonitorService : Service() {
             addAction(Intent.ACTION_POWER_DISCONNECTED)
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(ACTION_STOP_ALARM)
+            addAction(ACTION_REFRESH_ALARM_CONFIG)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(powerReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -100,8 +113,15 @@ class ChargingMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP_ALARM) {
-            stopAlarmSound()
+        when (intent?.action) {
+            ACTION_STOP_ALARM -> stopAlarmSound()
+            ACTION_REFRESH_ALARM_CONFIG -> {
+                alarmTriggeredInSession = false
+                val stickyIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                if (stickyIntent != null) {
+                    evaluateBatteryThresholds(stickyIntent)
+                }
+            }
         }
         return START_STICKY
     }
@@ -109,9 +129,10 @@ class ChargingMonitorService : Service() {
     private fun initThresholdFlags(startPercent: Int) {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val targetPercent = prefs.getInt(KEY_ALARM_PERCENT, 85)
-        notified80InSession = startPercent >= 80
-        notified100InSession = startPercent >= 100
-        alarmTriggeredInSession = startPercent >= targetPercent
+        // Gunakan '>' agar jika dicolok tepat pada 80% atau target, alarm/notifikasi tetap berbunyi
+        notified80InSession = startPercent > 80
+        notified100InSession = startPercent > 100
+        alarmTriggeredInSession = startPercent > targetPercent
     }
 
     private suspend fun onPowerConnected() = eventMutex.withLock {
@@ -121,6 +142,10 @@ class ChargingMonitorService : Service() {
             insertSession(battery)
         }
         refreshNotification()
+        val stickyIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (stickyIntent != null) {
+            evaluateBatteryThresholds(stickyIntent)
+        }
     }
 
     private suspend fun onPowerDisconnected() = eventMutex.withLock {
@@ -140,7 +165,7 @@ class ChargingMonitorService : Service() {
         refreshNotification()
     }
 
-    private fun onBatteryChanged(intent: Intent) {
+    private fun evaluateBatteryThresholds(intent: Intent) {
         val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
         val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
@@ -166,7 +191,7 @@ class ChargingMonitorService : Service() {
             sendThresholdNotification(
                 id = NOTIFICATION_ID_80,
                 title = "Baterai Mencapai 80%",
-                message = "Level baterai saat ini 80%. Anda dapat mencabut charger untuk menjaga kesehatan baterai."
+                message = "Level baterai saat ini $percent%. Anda dapat mencabut charger untuk menjaga kesehatan baterai."
             )
         }
 
@@ -184,21 +209,36 @@ class ChargingMonitorService : Service() {
     private fun triggerBatteryAlarm(currentPercent: Int, targetPercent: Int) {
         try {
             stopAlarmSound()
-            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            val ringtone = RingtoneManager.getRingtone(applicationContext, alarmUri)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                ringtone?.isLooping = true
-            }
-            ringtone?.audioAttributes = AudioAttributes.Builder()
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val alarmAttributes = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ALARM)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(alarmAttributes)
+                    .setAcceptsDelayedFocusGain(false)
+                    .build()
+                audioFocusRequest = focusReq
+                audioManager.requestAudioFocus(focusReq)
+            }
+
+            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+            val ringtone = RingtoneManager.getRingtone(applicationContext, alarmUri)
+            ringtone?.audioAttributes = alarmAttributes
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                ringtone?.isLooping = true
+            }
             ringtone?.play()
             activeAlarmRingtone = ringtone
         } catch (_: Exception) {
-            // Abaikan jika perangkat memblokir pemutaran audio alarm
         }
+
+        triggerVibration()
 
         val stopIntent = Intent(this, ChargingMonitorService::class.java).apply {
             action = ACTION_STOP_ALARM
@@ -209,26 +249,50 @@ class ChargingMonitorService : Service() {
             stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val openAppIntent = PendingIntent.getActivity(
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val notification = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
             .setContentTitle("Alarm Pengisian Daya: $currentPercent%")
             .setContentText("Baterai telah mencapai target alarm ($targetPercent%).")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setContentIntent(openAppIntent)
+            .setDefaults(NotificationCompat.DEFAULT_LIGHTS or NotificationCompat.DEFAULT_VIBRATE)
+            .setContentIntent(openPendingIntent)
             .setDeleteIntent(stopPendingIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Matikan Alarm", stopPendingIntent)
             .setAutoCancel(true)
             .build()
 
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID_ALARM, notification)
+    }
+
+    private fun triggerVibration() {
+        try {
+            val pattern = longArrayOf(0, 600, 400, 600, 400, 600)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(pattern, -1)
+                }
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun stopAlarmSound() {
@@ -238,22 +302,37 @@ class ChargingMonitorService : Service() {
         } finally {
             activeAlarmRingtone = null
         }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let {
+                    val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    audioManager.abandonAudioFocusRequest(it)
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            audioFocusRequest = null
+        }
         getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID_ALARM)
     }
 
     private fun sendThresholdNotification(id: Int, title: String, message: String) {
-        val openAppIntent = PendingIntent.getActivity(
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
             this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
+            id,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
             .setContentTitle(title)
             .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(openAppIntent)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setContentIntent(openPendingIntent)
             .setAutoCancel(true)
             .build()
         getSystemService(NotificationManager::class.java).notify(id, notification)
@@ -297,14 +376,17 @@ class ChargingMonitorService : Service() {
 
             val alertChannel = NotificationChannel(
                 ALERT_CHANNEL_ID, "Notifikasi & Alarm Baterai", NotificationManager.IMPORTANCE_HIGH
-            ).apply { description = "Peringatan saat baterai mencapai 80%, 100%, atau target alarm" }
+            ).apply {
+                description = "Peringatan saat baterai mencapai 80%, 100%, atau target alarm"
+                enableVibration(true)
+            }
 
             manager.createNotificationChannel(statusChannel)
             manager.createNotificationChannel(alertChannel)
         }
     }
 
-private fun buildNotification(): Notification {
+    private fun buildNotification(): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -353,6 +435,7 @@ private fun buildNotification(): Notification {
         const val NOTIFICATION_ID_100 = 1003
         const val NOTIFICATION_ID_ALARM = 1004
         const val ACTION_STOP_ALARM = "com.krdrx.chargingmonitor.ACTION_STOP_ALARM"
+        const val ACTION_REFRESH_ALARM_CONFIG = "com.krdrx.chargingmonitor.ACTION_REFRESH_ALARM_CONFIG"
 
         const val PREFS_NAME = "charging_monitor_prefs"
         const val KEY_ALARM_ENABLED = "alarm_enabled"
