@@ -233,13 +233,18 @@ fun MainScreen() {
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Switch(
+                               Switch(
                                     checked = alarmEnabled,
                                     onCheckedChange = { checked ->
                                         alarmEnabled = checked
                                         monitorPrefs.edit()
                                             .putBoolean(ChargingMonitorService.KEY_ALARM_ENABLED, checked)
-                                            .apply()
+                                            .commit()
+                                        context.startService(
+                                            Intent(context, ChargingMonitorService::class.java).apply {
+                                                action = ChargingMonitorService.ACTION_REFRESH_ALARM_CONFIG
+                                            }
+                                        )
                                     },
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = Color.White,
@@ -281,10 +286,15 @@ fun MainScreen() {
                                     onValueChangeFinished = {
                                         monitorPrefs.edit()
                                             .putInt(ChargingMonitorService.KEY_ALARM_PERCENT, alarmTargetSlider.roundToInt())
-                                            .apply()
+                                            .commit()
+                                        context.startService(
+                                            Intent(context, ChargingMonitorService::class.java).apply {
+                                                action = ChargingMonitorService.ACTION_REFRESH_ALARM_CONFIG
+                                            }
+                                        )
                                     },
                                     valueRange = 50f..100f,
-                                    steps = 9,
+                                    steps = 49,
                                     colors = SliderDefaults.colors(
                                         thumbColor = MaterialTheme.colorScheme.primary,
                                         activeTrackColor = MaterialTheme.colorScheme.primary
