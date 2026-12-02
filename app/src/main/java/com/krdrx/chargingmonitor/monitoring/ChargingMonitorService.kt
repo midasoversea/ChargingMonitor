@@ -14,6 +14,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
@@ -33,6 +34,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 
 class ChargingMonitorService : Service() {
@@ -56,6 +59,7 @@ class ChargingMonitorService : Service() {
                 ACTION_STOP_ALARM -> stopAlarmSound()
                 ACTION_REFRESH_ALARM_CONFIG -> {
                     alarmTriggeredInSession = false
+                    refreshNotification()
                     val stickyIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                     if (stickyIntent != null) {
                         evaluateBatteryThresholds(stickyIntent)
@@ -104,9 +108,11 @@ class ChargingMonitorService : Service() {
                         max(0L, (SystemClock.elapsedRealtime() - active.startElapsedRealtime) / 1000L),
                         ChargingSessionEntity.STATUS_INTERRUPTED
                     )
+                    refreshNotification()
                 } else if (battery.isCharging) {
                     initThresholdFlags(battery.percent)
                     insertSession(battery)
+                    refreshNotification()
                 }
             }
         }
@@ -117,6 +123,7 @@ class ChargingMonitorService : Service() {
             ACTION_STOP_ALARM -> stopAlarmSound()
             ACTION_REFRESH_ALARM_CONFIG -> {
                 alarmTriggeredInSession = false
+                refreshNotification()
                 val stickyIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                 if (stickyIntent != null) {
                     evaluateBatteryThresholds(stickyIntent)
@@ -129,7 +136,6 @@ class ChargingMonitorService : Service() {
     private fun initThresholdFlags(startPercent: Int) {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val targetPercent = prefs.getInt(KEY_ALARM_PERCENT, 85)
-        // Gunakan '>' agar jika dicolok tepat pada 80% atau target, alarm/notifikasi tetap berbunyi
         notified80InSession = startPercent > 80
         notified100InSession = startPercent > 100
         alarmTriggeredInSession = startPercent > targetPercent
@@ -165,7 +171,7 @@ class ChargingMonitorService : Service() {
         refreshNotification()
     }
 
-   private fun evaluateBatteryThresholds(intent: Intent) {
+    private fun evaluateBatteryThresholds(intent: Intent) {
         // Perbarui tampilan notifikasi sekilas setiap ada perubahan status/level/suhu baterai
         refreshNotification()
 
@@ -177,7 +183,6 @@ class ChargingMonitorService : Service() {
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
         val percent = if (level >= 0 && scale > 0) (level * 100 / scale).coerceIn(0, 100) else return
-        // ... (biarkan kode pengecekan alarm, 80%, dan 100% di bawahnya tetap sama)
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val alarmEnabled = prefs.getBoolean(KEY_ALARM_ENABLED, false)
@@ -228,9 +233,15 @@ class ChargingMonitorService : Service() {
                 audioManager.requestAudioFocus(focusReq)
             }
 
-            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val savedUriString = prefs.getString(KEY_ALARM_URI, null)
+            val alarmUri = if (!savedUriString.isNullOrEmpty()) {
+                Uri.parse(savedUriString)
+            } else {
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            }
 
             val ringtone = RingtoneManager.getRingtone(applicationContext, alarmUri)
             ringtone?.audioAttributes = alarmAttributes
@@ -390,7 +401,7 @@ class ChargingMonitorService : Service() {
         }
     }
 
-private fun buildNotification(): Notification {
+    private fun buildNotification(): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -404,10 +415,9 @@ private fun buildNotification(): Notification {
         val battery = batterySnapshot()
         val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         val currentMicroAmps = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
-        // Konversi µA ke mA; beberapa perangkat mengembalikan nilai dalam mA langsung jika kecil
         val currentMa = when {
             currentMicroAmps == Int.MIN_VALUE || currentMicroAmps == 0 -> null
-            kotlin.math.abs(currentMicroAmps) > 10000 -> currentMicroAmps / 1000
+            abs(currentMicroAmps) > 10000 -> currentMicroAmps / 1000
             else -> currentMicroAmps
         }
 
@@ -423,7 +433,7 @@ private fun buildNotification(): Notification {
             "Standby: ${battery.percent}%$maPart"
         }
 
-        val tempText = battery.temperatureC?.let { String.format(java.util.Locale.US, "%.1f°C", it) } ?: "-"
+        val tempText = battery.temperatureC?.let { String.format(Locale.US, "%.1f°C", it) } ?: "-"
         val voltText = battery.voltageMv?.let { "$it mV" } ?: "-"
         val alarmText = if (alarmEnabled) "Alarm: Aktif ($alarmTarget%)" else "Alarm: Nonaktif (Notif 80% & 100%)"
 
@@ -482,6 +492,8 @@ private fun buildNotification(): Notification {
         const val PREFS_NAME = "charging_monitor_prefs"
         const val KEY_ALARM_ENABLED = "alarm_enabled"
         const val KEY_ALARM_PERCENT = "alarm_percent"
+        const val KEY_ALARM_URI = "alarm_uri"
+        const val KEY_ALARM_TITLE = "alarm_title"
 
         private const val RETENTION_MILLIS = 30L * 24 * 60 * 60 * 1000
     }
