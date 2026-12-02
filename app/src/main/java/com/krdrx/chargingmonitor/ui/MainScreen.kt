@@ -1,11 +1,17 @@
 package com.krdrx.chargingmonitor.ui
 
+import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.RingtoneManager
+import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +47,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -132,9 +137,43 @@ fun MainScreen() {
     var alarmTargetSlider by remember {
         mutableFloatStateOf(monitorPrefs.getInt(ChargingMonitorService.KEY_ALARM_PERCENT, 85).toFloat())
     }
+    var alarmToneTitle by remember {
+        mutableStateOf(monitorPrefs.getString(ChargingMonitorService.KEY_ALARM_TITLE, "Default Sistem") ?: "Default Sistem")
+    }
     var selectedRange by remember { mutableStateOf(StatRange.TODAY) }
 
-    // Pembacaan status baterai langsung untuk tampilan real-time
+    val ringtonePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val pickedUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+
+            if (pickedUri != null) {
+                val title = try {
+                    RingtoneManager.getRingtone(context, pickedUri)?.getTitle(context) ?: "Nada Kustom"
+                } catch (_: Exception) {
+                    "Nada Kustom"
+                }
+                alarmToneTitle = title
+                monitorPrefs.edit()
+                    .putString(ChargingMonitorService.KEY_ALARM_URI, pickedUri.toString())
+                    .putString(ChargingMonitorService.KEY_ALARM_TITLE, title)
+                    .commit()
+            } else {
+                alarmToneTitle = "Default Sistem"
+                monitorPrefs.edit()
+                    .remove(ChargingMonitorService.KEY_ALARM_URI)
+                    .putString(ChargingMonitorService.KEY_ALARM_TITLE, "Default Sistem")
+                    .commit()
+            }
+        }
+    }
+
     var liveBattery by remember { mutableStateOf(readLiveBattery(context)) }
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
@@ -153,7 +192,6 @@ fun MainScreen() {
     val active = sessions.firstOrNull { it.status == ChargingSessionEntity.STATUS_CHARGING }
     val completed = sessions.filter { it.status != ChargingSessionEntity.STATUS_CHARGING }
 
-    // Timer berjalan setiap detik saat charging aktif
     var liveDurationSeconds by remember { mutableLongStateOf(0L) }
     LaunchedEffect(active?.id, active?.startElapsedRealtime) {
         if (active != null) {
@@ -189,7 +227,7 @@ fun MainScreen() {
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 1. HERO HEADER CARD (Gaya gelap seperti referensi dengan aksen hijau tosca)
+                // 1. HERO HEADER CARD
                 item {
                     HeroDashboardHeader(
                         liveBattery = liveBattery,
@@ -226,14 +264,14 @@ fun MainScreen() {
                                     )
                                     Text(
                                         text = if (alarmEnabled)
-                                            "Berbunyi saat baterai mencapai ${alarmTargetSlider.roundToInt()}%"
+                                            "Berbunyi saat mencapai ${alarmTargetSlider.roundToInt()}% • Nada: $alarmToneTitle"
                                         else
                                             "Nonaktif (Notifikasi 80% & 100% tetap aktif)",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                               Switch(
+                                Switch(
                                     checked = alarmEnabled,
                                     onCheckedChange = { checked ->
                                         alarmEnabled = checked
@@ -254,17 +292,18 @@ fun MainScreen() {
                             }
 
                             if (alarmEnabled) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = "Target: ${alarmTargetSlider.roundToInt()}%",
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "Target: ${alarmTargetSlider.roundToInt()}%",
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
                                     OutlinedButton(
                                         onClick = {
                                             val stopIntent = Intent(context, ChargingMonitorService::class.java).apply {
@@ -272,14 +311,41 @@ fun MainScreen() {
                                             }
                                             context.startService(stopIntent)
                                         },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                         colors = ButtonDefaults.outlinedButtonColors(
                                             contentColor = MaterialTheme.colorScheme.primary
                                         )
                                     ) {
-                                        Text("Matikan Bunyi", style = MaterialTheme.typography.labelMedium)
+                                        Text("Matikan Alarm", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val currentUriStr = monitorPrefs.getString(ChargingMonitorService.KEY_ALARM_URI, null)
+                                            val existingUri = if (!currentUriStr.isNullOrEmpty()) {
+                                                Uri.parse(currentUriStr)
+                                            } else {
+                                                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                                            }
+                                            val pickerIntent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                                putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+                                                putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Pilih Nada Alarm Pengisian")
+                                                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                                putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
+                                            }
+                                            ringtonePickerLauncher.launch(pickerIntent)
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.primary
+                                        )
+                                    ) {
+                                        Text("Ganti Nada", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Slider(
                                     value = alarmTargetSlider,
                                     onValueChange = { alarmTargetSlider = it },
@@ -441,7 +507,6 @@ private fun HeroDashboardHeader(
             .padding(16.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Baris Judul & Toggle Tema Sekali Klik
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -469,7 +534,6 @@ private fun HeroDashboardHeader(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Persentase Baterai Besar di Tengah
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -508,7 +572,6 @@ private fun HeroDashboardHeader(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Grid 2x2 Kartu Metrik Real-time
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
