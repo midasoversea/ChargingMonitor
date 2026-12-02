@@ -165,7 +165,10 @@ class ChargingMonitorService : Service() {
         refreshNotification()
     }
 
-    private fun evaluateBatteryThresholds(intent: Intent) {
+   private fun evaluateBatteryThresholds(intent: Intent) {
+        // Perbarui tampilan notifikasi sekilas setiap ada perubahan status/level/suhu baterai
+        refreshNotification()
+
         val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
         val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
@@ -174,6 +177,7 @@ class ChargingMonitorService : Service() {
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
         val percent = if (level >= 0 && scale > 0) (level * 100 / scale).coerceIn(0, 100) else return
+        // ... (biarkan kode pengecekan alarm, 80%, dan 100% di bawahnya tetap sama)
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val alarmEnabled = prefs.getBoolean(KEY_ALARM_ENABLED, false)
@@ -386,7 +390,7 @@ class ChargingMonitorService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
+private fun buildNotification(): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -397,11 +401,49 @@ class ChargingMonitorService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val battery = batterySnapshot()
+        val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val currentMicroAmps = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        // Konversi µA ke mA; beberapa perangkat mengembalikan nilai dalam mA langsung jika kecil
+        val currentMa = when {
+            currentMicroAmps == Int.MIN_VALUE || currentMicroAmps == 0 -> null
+            kotlin.math.abs(currentMicroAmps) > 10000 -> currentMicroAmps / 1000
+            else -> currentMicroAmps
+        }
+
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val alarmEnabled = prefs.getBoolean(KEY_ALARM_ENABLED, false)
+        val alarmTarget = prefs.getInt(KEY_ALARM_PERCENT, 85)
+
+        val titleText = if (battery.isCharging) {
+            val maPart = currentMa?.let { " • ${if (it > 0) "+$it" else "$it"} mA" } ?: ""
+            "Charging: ${battery.percent}%$maPart"
+        } else {
+            val maPart = currentMa?.let { " • $it mA" } ?: ""
+            "Standby: ${battery.percent}%$maPart"
+        }
+
+        val tempText = battery.temperatureC?.let { String.format(java.util.Locale.US, "%.1f°C", it) } ?: "-"
+        val voltText = battery.voltageMv?.let { "$it mV" } ?: "-"
+        val alarmText = if (alarmEnabled) "Alarm: Aktif ($alarmTarget%)" else "Alarm: Nonaktif (Notif 80% & 100%)"
+
+        val summaryLine = "Suhu: $tempText • Tegangan: $voltText"
+        val expandedText = buildString {
+            appendLine(summaryLine)
+            append(alarmText)
+        }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
-            .setContentTitle("Charging Monitor aktif")
-            .setContentText("Memantau sesi pengisian daya secara lokal")
+            .setContentTitle(titleText)
+            .setContentText(summaryLine)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(titleText)
+                    .bigText(expandedText)
+            )
             .setContentIntent(contentPendingIntent)
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()
