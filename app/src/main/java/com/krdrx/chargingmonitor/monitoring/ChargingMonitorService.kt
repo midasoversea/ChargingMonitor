@@ -3,17 +3,22 @@ package com.krdrx.chargingmonitor.monitoring
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.krdrx.chargingmonitor.MainActivity
 import com.krdrx.chargingmonitor.data.ChargingDatabase
 import com.krdrx.chargingmonitor.data.ChargingSessionEntity
 import kotlinx.coroutines.CoroutineScope
@@ -31,18 +36,26 @@ class ChargingMonitorService : Service() {
     private val dao by lazy { ChargingDatabase.get(this).chargingSessionDao() }
     private var receiverRegistered = false
 
+    // Pelacakan notifikasi per sesi agar tidak berulang & tidak retroaktif
+    private var notified80InSession = false
+    private var notified100InSession = false
+    private var alarmTriggeredInSession = false
+    private var activeAlarmRingtone: Ringtone? = null
+
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_POWER_CONNECTED -> serviceScope.launch { onPowerConnected() }
                 Intent.ACTION_POWER_DISCONNECTED -> serviceScope.launch { onPowerDisconnected() }
+                Intent.ACTION_BATTERY_CHANGED -> onBatteryChanged(intent)
+                ACTION_STOP_ALARM -> stopAlarmSound()
             }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        createNotificationChannels()
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
@@ -52,6 +65,8 @@ class ChargingMonitorService : Service() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(ACTION_STOP_ALARM)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(powerReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -67,7 +82,7 @@ class ChargingMonitorService : Service() {
                 val active = dao.getActiveSession()
                 val battery = batterySnapshot()
                 if (active != null && battery.isCharging) {
-                    // The monotonic clock remains valid across service recreation within the same boot.
+                    initThresholdFlags(battery.percent)
                     refreshNotification()
                 } else if (active != null) {
                     dao.finish(
@@ -77,20 +92,43 @@ class ChargingMonitorService : Service() {
                         ChargingSessionEntity.STATUS_INTERRUPTED
                     )
                 } else if (battery.isCharging) {
+                    initThresholdFlags(battery.percent)
                     insertSession(battery)
                 }
             }
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP_ALARM) {
+            stopAlarmSound()
+        }
+        return START_STICKY
+    }
+
+    private fun initThresholdFlags(startPercent: Int) {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val targetPercent = prefs.getInt(KEY_ALARM_PERCENT, 85)
+        notified80InSession = startPercent >= 80
+        notified100InSession = startPercent >= 100
+        alarmTriggeredInSession = startPercent >= targetPercent
+    }
 
     private suspend fun onPowerConnected() = eventMutex.withLock {
-        if (dao.getActiveSession() == null) insertSession(batterySnapshot())
+        val battery = batterySnapshot()
+        if (dao.getActiveSession() == null) {
+            initThresholdFlags(battery.percent)
+            insertSession(battery)
+        }
         refreshNotification()
     }
 
     private suspend fun onPowerDisconnected() = eventMutex.withLock {
+        stopAlarmSound()
+        notified80InSession = false
+        notified100InSession = false
+        alarmTriggeredInSession = false
+
         val active = dao.getActiveSession() ?: return@withLock
         val battery = batterySnapshot()
         val elapsed = max(0L, (SystemClock.elapsedRealtime() - active.startElapsedRealtime) / 1000L)
@@ -100,6 +138,125 @@ class ChargingMonitorService : Service() {
             ChargingSessionEntity.STATUS_COMPLETED
         )
         refreshNotification()
+    }
+
+    private fun onBatteryChanged(intent: Intent) {
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        if (!isCharging) return
+
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+        val percent = if (level >= 0 && scale > 0) (level * 100 / scale).coerceIn(0, 100) else return
+
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val alarmEnabled = prefs.getBoolean(KEY_ALARM_ENABLED, false)
+        val alarmTarget = prefs.getInt(KEY_ALARM_PERCENT, 85)
+
+        // 1. Cek Alarm Target Kustom
+        if (alarmEnabled && !alarmTriggeredInSession && percent >= alarmTarget) {
+            alarmTriggeredInSession = true
+            triggerBatteryAlarm(percent, alarmTarget)
+        }
+
+        // 2. Cek Notifikasi 80%
+        if (!notified80InSession && percent >= 80) {
+            notified80InSession = true
+            sendThresholdNotification(
+                id = NOTIFICATION_ID_80,
+                title = "Baterai Mencapai 80%",
+                message = "Level baterai saat ini 80%. Anda dapat mencabut charger untuk menjaga kesehatan baterai."
+            )
+        }
+
+        // 3. Cek Notifikasi 100%
+        if (!notified100InSession && (percent >= 100 || status == BatteryManager.BATTERY_STATUS_FULL)) {
+            notified100InSession = true
+            sendThresholdNotification(
+                id = NOTIFICATION_ID_100,
+                title = "Baterai Terisi Penuh (100%)",
+                message = "Pengisian daya telah mencapai 100%."
+            )
+        }
+    }
+
+    private fun triggerBatteryAlarm(currentPercent: Int, targetPercent: Int) {
+        try {
+            stopAlarmSound()
+            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val ringtone = RingtoneManager.getRingtone(applicationContext, alarmUri)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                ringtone?.isLooping = true
+            }
+            ringtone?.audioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            ringtone?.play()
+            activeAlarmRingtone = ringtone
+        } catch (_: Exception) {
+            // Abaikan jika perangkat memblokir pemutaran audio alarm
+        }
+
+        val stopIntent = Intent(this, ChargingMonitorService::class.java).apply {
+            action = ACTION_STOP_ALARM
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            2001,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
+            .setContentTitle("Alarm Pengisian Daya: $currentPercent%")
+            .setContentText("Baterai telah mencapai target alarm ($targetPercent%).")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setContentIntent(openAppIntent)
+            .setDeleteIntent(stopPendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Matikan Alarm", stopPendingIntent)
+            .setAutoCancel(true)
+            .build()
+
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID_ALARM, notification)
+    }
+
+    private fun stopAlarmSound() {
+        try {
+            activeAlarmRingtone?.stop()
+        } catch (_: Exception) {
+        } finally {
+            activeAlarmRingtone = null
+        }
+        getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID_ALARM)
+    }
+
+    private fun sendThresholdNotification(id: Int, title: String, message: String) {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(openAppIntent)
+            .setAutoCancel(true)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(id, notification)
     }
 
     private suspend fun insertSession(battery: BatterySnapshot) {
@@ -131,12 +288,19 @@ class ChargingMonitorService : Service() {
         )
     }
 
-    private fun createNotificationChannel() {
+    private fun createNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
+            val manager = getSystemService(NotificationManager::class.java)
+            val statusChannel = NotificationChannel(
                 CHANNEL_ID, "Charging monitor", NotificationManager.IMPORTANCE_LOW
             ).apply { description = "Ongoing local battery charging monitoring" }
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+
+            val alertChannel = NotificationChannel(
+                ALERT_CHANNEL_ID, "Notifikasi & Alarm Baterai", NotificationManager.IMPORTANCE_HIGH
+            ).apply { description = "Peringatan saat baterai mencapai 80%, 100%, atau target alarm" }
+
+            manager.createNotificationChannel(statusChannel)
+            manager.createNotificationChannel(alertChannel)
         }
     }
 
@@ -154,6 +318,7 @@ class ChargingMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        stopAlarmSound()
         if (receiverRegistered) unregisterReceiver(powerReceiver)
         serviceScope.cancel()
         super.onDestroy()
@@ -170,7 +335,17 @@ class ChargingMonitorService : Service() {
 
     companion object {
         const val CHANNEL_ID = "charging_monitor_status"
+        const val ALERT_CHANNEL_ID = "charging_monitor_alerts"
         const val NOTIFICATION_ID = 1001
+        const val NOTIFICATION_ID_80 = 1002
+        const val NOTIFICATION_ID_100 = 1003
+        const val NOTIFICATION_ID_ALARM = 1004
+        const val ACTION_STOP_ALARM = "com.krdrx.chargingmonitor.ACTION_STOP_ALARM"
+
+        const val PREFS_NAME = "charging_monitor_prefs"
+        const val KEY_ALARM_ENABLED = "alarm_enabled"
+        const val KEY_ALARM_PERCENT = "alarm_percent"
+
         private const val RETENTION_MILLIS = 30L * 24 * 60 * 60 * 1000
     }
 }
