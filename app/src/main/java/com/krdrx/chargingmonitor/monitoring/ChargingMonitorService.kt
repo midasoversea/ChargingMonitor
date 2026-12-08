@@ -70,6 +70,7 @@ class ChargingMonitorService : Service() {
     }
 
     override fun onCreate() {
+        runCatching { com.krdrx.chargingmonitor.data.BatteryAnalyticsRepository(applicationContext).captureAndPersistSample() }
         super.onCreate()
         createNotificationChannels()
         ServiceCompat.startForeground(

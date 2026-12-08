@@ -1,35 +1,47 @@
 package com.krdrx.chargingmonitor
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
+import androidx.compose.material3.MaterialTheme
 import com.krdrx.chargingmonitor.monitoring.ChargingMonitorService
-import com.krdrx.chargingmonitor.ui.MainScreen
+import com.krdrx.chargingmonitor.ui.ThreeTabBatteryApp
+import rikka.shizuku.Shizuku
 
 class MainActivity : ComponentActivity() {
-    private val notificationPermission = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { startMonitoring() }
+    private val shizukuListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+        val msg = if (grantResult == PackageManager.PERMISSION_GRANTED) {
+            "Izin Shizuku diaktifkan"
+        } else {
+            "Izin Shizuku ditolak"
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        Shizuku.addRequestPermissionResultListener(shizukuListener)
+
+        val svcIntent = Intent(this, ChargingMonitorService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(svcIntent)
         } else {
-            startMonitoring()
+            startService(svcIntent)
         }
 
-        setContent { MainScreen() }
+        setContent {
+            MaterialTheme {
+                ThreeTabBatteryApp()
+            }
+        }
     }
 
-    private fun startMonitoring() {
-        val intent = Intent(this, ChargingMonitorService::class.java)
-        ContextCompat.startForegroundService(this, intent)
+    override fun onDestroy() {
+        super.onDestroy()
+        Shizuku.removeRequestPermissionResultListener(shizukuListener)
     }
 }
