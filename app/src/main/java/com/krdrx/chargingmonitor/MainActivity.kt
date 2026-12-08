@@ -1,5 +1,6 @@
 package com.krdrx.chargingmonitor
 
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -7,8 +8,12 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.krdrx.chargingmonitor.monitoring.ChargingMonitorService
+import com.krdrx.chargingmonitor.ui.ChargingMonitorTheme
 import com.krdrx.chargingmonitor.ui.ThreeTabBatteryApp
 import rikka.shizuku.Shizuku
 
@@ -33,9 +38,21 @@ class MainActivity : ComponentActivity() {
             startService(svcIntent)
         }
 
+        val prefs = getSharedPreferences(ChargingMonitorService.PREFS_NAME, Context.MODE_PRIVATE)
+
         setContent {
-            MaterialTheme {
-                ThreeTabBatteryApp()
+            var darkTheme by remember {
+                mutableStateOf(prefs.getBoolean("ui_dark_theme", true))
+            }
+
+            ChargingMonitorTheme(darkTheme = darkTheme) {
+                ThreeTabBatteryApp(
+                    darkTheme = darkTheme,
+                    onToggleDarkTheme = { next ->
+                        darkTheme = next
+                        prefs.edit().putBoolean("ui_dark_theme", next).apply()
+                    }
+                )
             }
         }
     }
