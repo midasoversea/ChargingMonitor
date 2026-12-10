@@ -6,6 +6,12 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
+val HeroDarkBg = Color(0xFF0E1716)
+val HeroDarkCardBg = Color(0xFF172422)
+val HeroDarkCardBorder = Color(0xFF233532)
+val ToscaAccent = Color(0xFF00897B)
+val ToscaLightAccent = Color(0xFF4DB6AC)
+
 private val DarkColorScheme = darkColorScheme(
     primary = Color(0xFF4DB6AC),
     onPrimary = Color(0xFF062522),
@@ -34,14 +40,14 @@ private val LightColorScheme = lightColorScheme(
     onSecondary = Color(0xFFFFFFFF),
     secondaryContainer = Color(0xFFE0F2F1),
     onSecondaryContainer = Color(0xFF004D40),
-    background = Color(0xFFF3F8F7),
-    onBackground = Color(0xFF101C1A),
+    background = Color(0xFFF3F6F6),
+    onBackground = Color(0xFF111C1A),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF101C1A),
-    surfaceVariant = Color(0xFFE4EFED),
-    onSurfaceVariant = Color(0xFF475C58),
-    outline = Color(0xFF79918C),
-    outlineVariant = Color(0xFFCCE0DC)
+    onSurface = Color(0xFF111C1A),
+    surfaceVariant = Color(0xFFE8EFEF),
+    onSurfaceVariant = Color(0xFF526360),
+    outline = Color(0xFF829692),
+    outlineVariant = Color(0xFFDCE5E4)
 )
 
 @Composable

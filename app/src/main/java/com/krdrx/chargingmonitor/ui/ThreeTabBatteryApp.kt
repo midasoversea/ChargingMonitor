@@ -7,7 +7,6 @@ import android.content.IntentFilter
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.BatteryManager
-import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -81,6 +80,7 @@ import androidx.core.graphics.drawable.toBitmap
 import com.krdrx.chargingmonitor.data.AppBatteryUsageItem
 import com.krdrx.chargingmonitor.data.BatteryAnalyticsRepository
 import com.krdrx.chargingmonitor.data.ChargingDatabase
+import com.krdrx.chargingmonitor.data.ChargingSessionEntity
 import com.krdrx.chargingmonitor.data.PeriodStatsSummary
 import com.krdrx.chargingmonitor.monitoring.ChargingMonitorService
 import com.krdrx.chargingmonitor.monitoring.ShizukuBatteryBridge
@@ -89,6 +89,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -104,6 +105,14 @@ enum class AppSortMode(val label: String) {
     BATTERY("Paling Boros"),
     DURATION("Paling Lama")
 }
+
+data class ChargingPeriodStats(
+    val totalDurationSec: Long,
+    val sessionCount: Int,
+    val avgStartPercent: Int?,
+    val avgEndPercent: Int?,
+    val sessions: List<ChargingSessionEntity>
+)
 
 @Composable
 fun ThreeTabBatteryApp(
@@ -229,7 +238,7 @@ fun OriginalDashboardScreen(
                 runCatching { RingtoneManager.getRingtone(context, pickedUri)?.getTitle(context) }.getOrNull()
                     ?: "Nada Kustom"
             } else {
-                "Hening / Default"
+                "Default Sistem"
             }
             alarmUriString = pickedUri?.toString()
             alarmTitle = title
@@ -301,285 +310,316 @@ fun OriginalDashboardScreen(
         tempC >= 39f -> "Hangat"
         else -> "Suhu Normal"
     }
-    val watt = abs((voltageMv / 1000f) * (currentMa / 1000f))
+    val voltageSubtitle = if (isCharging) {
+        String.format(Locale.US, "%.0f mA", currentMa)
+    } else {
+        "Siaga"
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header: Judul + Tombol Pill Terang/Gelap
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+        // Bagian Atas (Hero Gelap Kehijauan seperti Build 46824412492)
+        Surface(
+            color = HeroDarkBg,
+            shape = RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                text = "Charging Monitor",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Spacer(Modifier.weight(1f))
-            Surface(
-                onClick = { onToggleDarkTheme(!darkTheme) },
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Baris Header: Judul + Tombol Toggle Tema
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (darkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                        contentDescription = "Ubah Tema",
-                        tint = if (darkTheme) Color(0xFFFFD54F) else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (darkTheme) "Terang" else "Gelap",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+                        text = "Charging Monitor",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFE6F1EF)
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        onClick = { onToggleDarkTheme(!darkTheme) },
+                        shape = CircleShape,
+                        color = HeroDarkCardBg,
+                        border = BorderStroke(1.dp, HeroDarkCardBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (darkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                                contentDescription = "Ubah Tema",
+                                tint = if (darkTheme) Color(0xFFFFD54F) else ToscaLightAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (darkTheme) "Terang" else "Gelap",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ToscaLightAccent
+                            )
+                        }
+                    }
+                }
+
+                // Hero Persentase Besar + Badge Standby / Charging
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "BATTERY LEVEL",
+                        style = MaterialTheme.typography.labelMedium,
+                        letterSpacing = 1.5.sp,
+                        color = Color(0xFF9FB5B1),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "$levelPct%",
+                        fontSize = 54.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isCharging) Color(0xFF1A3A36) else Color(0xFF22302E)
+                    ) {
+                        Text(
+                            text = if (isCharging) "Charging" else "Standby",
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isCharging) ToscaLightAccent else Color(0xFFC5D6D3)
+                        )
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF9FB5B1)
                     )
                 }
+
+                // 4 Kartu Telemetri Utama (2x2 di dalam Hero Gelap)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    HeroTelemetryCard(
+                        modifier = Modifier.weight(1f),
+                        title = "Mulai charging",
+                        value = startChargingText,
+                        subtitle = if (isCharging) "Sesi aktif" else "Belum terhubung"
+                    )
+                    HeroTelemetryCard(
+                        modifier = Modifier.weight(1f),
+                        title = "Durasi berjalan",
+                        value = formatHms(elapsedSec),
+                        subtitle = if (isCharging) "Mengisi daya" else "Menunggu charger"
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    HeroTelemetryCard(
+                        modifier = Modifier.weight(1f),
+                        title = "Suhu baterai",
+                        value = String.format(Locale.US, "%.1f°C", tempC),
+                        subtitle = tempStatus
+                    )
+                    HeroTelemetryCard(
+                        modifier = Modifier.weight(1f),
+                        title = "Tegangan baterai",
+                        value = "$voltageMv mV",
+                        subtitle = voltageSubtitle
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
             }
         }
 
-        // Hero Section: BATTERY LEVEL + 67% + Badge Standby/Charging
+        // Bagian Bawah (Mengikuti Tema Terang/Gelap yang dipilih)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = "BATTERY LEVEL",
-                style = MaterialTheme.typography.labelMedium,
-                letterSpacing = 1.5.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = "$levelPct%",
-                fontSize = 54.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Surface(
-                shape = CircleShape,
-                color = if (isCharging) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+            // Kartu Alarm Target Pengisian (Ringkas saat Nonaktif, Ekspansi saat Aktif)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
-                Text(
-                    text = if (isCharging) "Charging" else "Standby",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isCharging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        // Grid 2x2 Kartu Telemetri Asli
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            TelemetryGridCard(
-                modifier = Modifier.weight(1f),
-                title = "Mulai charging",
-                value = startChargingText,
-                subtitle = if (isCharging) "Sesi aktif" else "Belum terhubung"
-            )
-            TelemetryGridCard(
-                modifier = Modifier.weight(1f),
-                title = "Durasi berjalan",
-                value = formatHms(elapsedSec),
-                subtitle = if (isCharging) "Mengisi daya" else "Menunggu charger"
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            TelemetryGridCard(
-                modifier = Modifier.weight(1f),
-                title = "Suhu baterai",
-                value = String.format(Locale.US, "%.1f°C", tempC),
-                subtitle = tempStatus
-            )
-            TelemetryGridCard(
-                modifier = Modifier.weight(1f),
-                title = "Tegangan baterai",
-                value = "$voltageMv mV",
-                subtitle = String.format(Locale.US, "%.0f mA • %.1f W", currentMa, watt)
-            )
-        }
-
-        // Kartu Alarm Target Pengisian (Persis seperti APK asli!)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Alarm Target Pengisian",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (alarmEnabled) {
+                                    "Berbunyi saat mencapai ${alarmPercent.roundToInt()}% • Nada: $alarmTitle"
+                                } else {
+                                    "Nonaktif (Notifikasi 80% & 100% tetap aktif)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = alarmEnabled,
+                            onCheckedChange = { checked ->
+                                alarmEnabled = checked
+                                prefs.edit().putBoolean(ChargingMonitorService.KEY_ALARM_ENABLED, checked).apply()
+                                notifyServiceAlarmChanged(context)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = MaterialTheme.colorScheme.primary
+                            )
+                        )
+                    }
+
+                    if (alarmEnabled) {
                         Text(
-                            text = "Alarm Target Pengisian",
-                            style = MaterialTheme.typography.titleMedium,
+                            text = "Target: ${alarmPercent.roundToInt()}%",
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.primary
                         )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "Berbunyi saat mencapai ${alarmPercent.roundToInt()}% • Nada: $alarmTitle",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Switch(
-                        checked = alarmEnabled,
-                        onCheckedChange = { checked ->
-                            alarmEnabled = checked
-                            prefs.edit().putBoolean(ChargingMonitorService.KEY_ALARM_ENABLED, checked).apply()
-                            notifyServiceAlarmChanged(context)
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                        )
-                    )
-                }
 
-                Text(
-                    text = "Target: ${alarmPercent.roundToInt()}%",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            val stopIntent = Intent(context, ChargingMonitorService::class.java).apply {
-                                action = ChargingMonitorService.ACTION_STOP_ALARM
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val stopIntent = Intent(context, ChargingMonitorService::class.java).apply {
+                                        action = ChargingMonitorService.ACTION_STOP_ALARM
+                                    }
+                                    context.startService(stopIntent)
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            ) {
+                                Text("Matikan Alarm", color = MaterialTheme.colorScheme.primary)
                             }
-                            context.startService(stopIntent)
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                    ) {
-                        Text("Matikan Alarm", color = MaterialTheme.colorScheme.primary)
-                    }
 
-                    OutlinedButton(
-                        onClick = {
-                            val existingUri = alarmUriString?.let { Uri.parse(it) }
-                                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                            val pickerIntent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Pilih Nada Alarm Baterai")
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
+                            OutlinedButton(
+                                onClick = {
+                                    val existingUri = alarmUriString?.let { Uri.parse(it) }
+                                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                                    val pickerIntent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Pilih Nada Alarm Baterai")
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
+                                    }
+                                    ringtoneLauncher.launch(pickerIntent)
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            ) {
+                                Text("Ganti Nada", color = MaterialTheme.colorScheme.primary)
                             }
-                            ringtoneLauncher.launch(pickerIntent)
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                    ) {
-                        Text("Ganti Nada", color = MaterialTheme.colorScheme.primary)
+                        }
+
+                        Slider(
+                            value = alarmPercent,
+                            onValueChange = { newVal ->
+                                alarmPercent = newVal
+                            },
+                            onValueChangeFinished = {
+                                prefs.edit().putInt(ChargingMonitorService.KEY_ALARM_PERCENT, alarmPercent.roundToInt()).apply()
+                                notifyServiceAlarmChanged(context)
+                            },
+                            valueRange = 50f..100f,
+                            steps = 49,
+                            colors = SliderDefaults.colors(
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
+                            )
+                        )
                     }
                 }
-
-                Slider(
-                    value = alarmPercent,
-                    onValueChange = { newVal ->
-                        alarmPercent = newVal
-                    },
-                    onValueChangeFinished = {
-                        prefs.edit().putInt(ChargingMonitorService.KEY_ALARM_PERCENT, alarmPercent.roundToInt()).apply()
-                        notifyServiceAlarmChanged(context)
-                    },
-                    valueRange = 50f..100f,
-                    steps = 49,
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-                    )
-                )
             }
-        }
 
-        // Kartu Opsional Shizuku (Ringkas di bawah kartu alarm)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            // Kartu Shizuku Opsional
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = if (shizukuReady) "Mode Lanjutan: Shizuku Aktif" else "Mode Standard (Shizuku Opsional)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
-                }
-                if (shizukuReady && shizukuDetails != null) {
-                    val cycles = shizukuDetails?.cycleCount?.toString() ?: "N/A"
-                    val fullMah = shizukuDetails?.fullCapacityUah?.let { "${it / 1000} mAh" } ?: "N/A"
-                    val designMah = shizukuDetails?.designCapacityUah?.let { "${it / 1000} mAh" } ?: "N/A"
-                    Text(
-                        text = "Siklus: $cycles • Kapasitas Aktual: $fullMah • Desain: $designMah",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    Text(
-                        text = "Hubungkan Shizuku untuk melihat cycle count & kapasitas mAh asli baterai.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedButton(
-                        onClick = onRequestShizuku,
-                        shape = CircleShape
-                    ) {
-                        Text("Hubungkan Shizuku", color = MaterialTheme.colorScheme.primary)
+                    if (shizukuReady && shizukuDetails != null) {
+                        val cycles = shizukuDetails?.cycleCount?.toString() ?: "N/A"
+                        val fullMah = shizukuDetails?.fullCapacityUah?.let { "${it / 1000} mAh" } ?: "N/A"
+                        val designMah = shizukuDetails?.designCapacityUah?.let { "${it / 1000} mAh" } ?: "N/A"
+                        Text(
+                            text = "Siklus: $cycles • Kapasitas Aktual: $fullMah • Desain: $designMah",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = "Hubungkan Shizuku untuk melihat cycle count & kapasitas mAh asli baterai.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = onRequestShizuku,
+                            shape = CircleShape
+                        ) {
+                            Text("Hubungkan Shizuku", color = MaterialTheme.colorScheme.primary)
+                        }
                     }
                 }
             }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
 
 @Composable
-private fun TelemetryGridCard(
+private fun HeroTelemetryCard(
     modifier: Modifier = Modifier,
     title: String,
     value: String,
@@ -588,8 +628,8 @@ private fun TelemetryGridCard(
     Card(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        colors = CardDefaults.cardColors(containerColor = HeroDarkCardBg),
+        border = BorderStroke(1.dp, HeroDarkCardBorder)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -598,18 +638,18 @@ private fun TelemetryGridCard(
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = Color(0xFF9FB5B1)
             )
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = Color.White
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = Color(0xFF9FB5B1)
             )
         }
     }
@@ -618,22 +658,40 @@ private fun TelemetryGridCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StatisticsScreen(repo: BatteryAnalyticsRepository) {
+    val context = LocalContext.current
     var selectedDays by rememberSaveable { mutableIntStateOf(1) }
-    var stats by remember { mutableStateOf<PeriodStatsSummary?>(null) }
+    var periodStats by remember { mutableStateOf<PeriodStatsSummary?>(null) }
+    var chargingStats by remember {
+        mutableStateOf(
+            ChargingPeriodStats(
+                totalDurationSec = 0L,
+                sessionCount = 0,
+                avgStartPercent = null,
+                avgEndPercent = null,
+                sessions = emptyList()
+            )
+        )
+    }
 
     LaunchedEffect(selectedDays) {
-        stats = withContext(Dispatchers.IO) {
+        periodStats = withContext(Dispatchers.IO) {
             repo.computePeriodStats(selectedDays)
         }
+        chargingStats = withContext(Dispatchers.IO) {
+            loadChargingPeriodStats(context, selectedDays)
+        }
     }
+
+    val dateFmt = remember { SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Header Statistik + Filter Hari Ini / 7 Hari / 30 Hari
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = "Statistik",
@@ -658,21 +716,41 @@ fun StatisticsScreen(repo: BatteryAnalyticsRepository) {
             }
         }
 
-        val s = stats
-        if (s == null || s.sampleCount == 0) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Text(
-                    text = "Belum ada rekaman riwayat untuk rentang ini. Layanan pemantau sedang mengumpulkan sampel secara berkala.",
-                    modifier = Modifier.padding(16.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
+        // Grid 2x2 Statistik Sesi Charging (Persis Build 46824412492)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            StatGridCard(
+                modifier = Modifier.weight(1f),
+                title = "Total durasi charging",
+                value = formatHoursMinutes(chargingStats.totalDurationSec)
+            )
+            StatGridCard(
+                modifier = Modifier.weight(1f),
+                title = "Jumlah charging",
+                value = "${chargingStats.sessionCount} kali"
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            StatGridCard(
+                modifier = Modifier.weight(1f),
+                title = "Baterai awal",
+                value = chargingStats.avgStartPercent?.let { "$it%" } ?: "-"
+            )
+            StatGridCard(
+                modifier = Modifier.weight(1f),
+                title = "Baterai akhir",
+                value = chargingStats.avgEndPercent?.let { "$it%" } ?: "-"
+            )
+        }
+
+        // Statistik Telemetri Tambahan
+        val s = periodStats
+        if (s != null && s.sampleCount > 0) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -680,19 +758,170 @@ fun StatisticsScreen(repo: BatteryAnalyticsRepository) {
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    MetricRow("Sesi Pengisian", "${s.chargingSessions} kali", "Estimasi Siklus", String.format(Locale.US, "%.2f siklus", s.estimatedCycles))
-                    MetricRow("Total Terisi", "+${s.totalChargedPercent}%", "Total Terpakai", "-${s.totalDischargedPercent}%")
+                    Text(
+                        text = "Ringkasan Termal & Siklus",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    MetricRow("Estimasi Siklus", String.format(Locale.US, "%.2f siklus", s.estimatedCycles), "Total Terisi / Pakai", "+${s.totalChargedPercent}% / -${s.totalDischargedPercent}%")
                     MetricRow("Rata-rata Suhu", String.format(Locale.US, "%.1f °C", s.avgTempC), "Suhu Puncak", String.format(Locale.US, "%.1f °C", s.maxTempC))
                     MetricRow("Arus Rata-rata", String.format(Locale.US, "%.0f mA", s.avgChargeCurrentMa), "Daya Puncak", String.format(Locale.US, "%.2f W", s.peakChargeWatt))
-                    Text(
-                        text = "Titik sampel terekam: ${s.sampleCount}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                }
+            }
+        }
+
+        // Bagian Riwayat charging terbaru (Persis Build 46824412492)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Riwayat charging terbaru",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = "${chargingStats.sessions.size} sesi",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        if (chargingStats.sessions.isEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Text(
+                    text = "Belum ada riwayat sesi pengisian daya pada rentang waktu ini.",
+                    modifier = Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            chargingStats.sessions.take(15).forEach { session ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            val endPctText = session.endPercent?.let { "$it%" } ?: "Berlangsung"
+                            Text(
+                                text = "${session.startPercent}% → $endPctText",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = dateFmt.format(Date(session.startedAt)),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            val durSec = session.durationSeconds ?: maxOf(
+                                0L,
+                                (SystemClock.elapsedRealtime() - session.startElapsedRealtime) / 1000L
+                            )
+                            Text(
+                                text = formatHoursMinutes(durSec),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = session.status,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun StatGridCard(
+    modifier: Modifier = Modifier,
+    title: String,
+    value: String
+) {
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+private suspend fun loadChargingPeriodStats(context: Context, days: Int): ChargingPeriodStats {
+    val dao = ChargingDatabase.get(context).chargingSessionDao()
+    val cutoff = if (days == 1) {
+        Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    } else {
+        System.currentTimeMillis() - days * 24L * 3600_000L
+    }
+
+    val allSessions = runCatching { dao.getAllSessions() }.getOrElse { emptyList() }
+    val filtered = allSessions.filter { it.startedAt >= cutoff }.sortedByDescending { it.startedAt }
+
+    val totalSec = filtered.sumOf { s ->
+        s.durationSeconds ?: if (s.endedAt == null) {
+            maxOf(0L, (SystemClock.elapsedRealtime() - s.startElapsedRealtime) / 1000L)
+        } else {
+            maxOf(0L, (s.endedAt - s.startedAt) / 1000L)
+        }
+    }
+
+    val starts = filtered.map { it.startPercent }
+    val ends = filtered.mapNotNull { it.endPercent }
+
+    return ChargingPeriodStats(
+        totalDurationSec = totalSec,
+        sessionCount = filtered.size,
+        avgStartPercent = if (starts.isNotEmpty()) starts.average().roundToInt() else null,
+        avgEndPercent = if (ends.isNotEmpty()) ends.average().roundToInt() else null,
+        sessions = filtered
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -886,6 +1115,12 @@ private fun formatHms(totalSec: Long): String {
     val m = (totalSec % 3600L) / 60L
     val s = totalSec % 60L
     return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+}
+
+private fun formatHoursMinutes(totalSec: Long): String {
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    return String.format(Locale.US, "%02dj %02dm", h, m)
 }
 
 private fun formatDuration(ms: Long): String {

@@ -42,7 +42,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             var darkTheme by remember {
-                mutableStateOf(prefs.getBoolean("ui_dark_theme", true))
+                mutableStateOf(prefs.getBoolean("ui_dark_theme_v2", false))
             }
 
             ChargingMonitorTheme(darkTheme = darkTheme) {
@@ -50,7 +50,7 @@ class MainActivity : ComponentActivity() {
                     darkTheme = darkTheme,
                     onToggleDarkTheme = { next ->
                         darkTheme = next
-                        prefs.edit().putBoolean("ui_dark_theme", next).apply()
+                        prefs.edit().putBoolean("ui_dark_theme_v2", next).apply()
                     }
                 )
             }
