@@ -904,22 +904,34 @@ private suspend fun loadChargingPeriodStats(context: Context, days: Int): Chargi
     val allSessions = runCatching { dao.getAllSessions() }.getOrElse { emptyList() }
     val filtered = allSessions.filter { it.startedAt >= cutoff }.sortedByDescending { it.startedAt }
 
-    val totalSec = filtered.sumOf { s ->
-        s.durationSeconds ?: if (s.endedAt == null) {
+    var totalSec = 0L
+    var startSum = 0
+    var endSum = 0
+    var endCount = 0
+
+    for (s in filtered) {
+        val dur = s.durationSeconds ?: if (s.endedAt == null) {
             maxOf(0L, (SystemClock.elapsedRealtime() - s.startElapsedRealtime) / 1000L)
         } else {
             maxOf(0L, (s.endedAt - s.startedAt) / 1000L)
         }
+        totalSec += dur
+        startSum += s.startPercent
+        val ep = s.endPercent
+        if (ep != null) {
+            endSum += ep
+            endCount += 1
+        }
     }
 
-    val starts = filtered.map { it.startPercent }
-    val ends = filtered.mapNotNull { it.endPercent }
+    val avgStart = if (filtered.isNotEmpty()) startSum / filtered.size else null
+    val avgEnd = if (endCount > 0) endSum / endCount else null
 
     return ChargingPeriodStats(
         totalDurationSec = totalSec,
         sessionCount = filtered.size,
-        avgStartPercent = if (starts.isNotEmpty()) kotlin.math.round(starts.sumOf { it.toDouble() } / starts.size).toInt() else null,
-        avgEndPercent = if (ends.isNotEmpty()) kotlin.math.round(ends.sumOf { it.toDouble() } / ends.size).toInt() else null,
+        avgStartPercent = avgStart,
+        avgEndPercent = avgEnd,
         sessions = filtered
     )
 }
