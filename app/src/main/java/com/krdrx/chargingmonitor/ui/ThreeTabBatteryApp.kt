@@ -87,6 +87,7 @@ import com.krdrx.chargingmonitor.monitoring.ShizukuBatteryBridge
 import com.krdrx.chargingmonitor.monitoring.ShizukuBatteryDetails
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -901,8 +902,13 @@ private suspend fun loadChargingPeriodStats(context: Context, days: Int): Chargi
         System.currentTimeMillis() - days * 24L * 3600_000L
     }
 
-    val allSessions = runCatching { dao.getAllSessions() }.getOrElse { emptyList() }
-    val filtered = allSessions.filter { it.startedAt >= cutoff }.sortedByDescending { it.startedAt }
+    val allSessions: List<ChargingSessionEntity> = runCatching {
+        dao.observeRecentSessions(200).first()
+    }.getOrElse { emptyList() }
+
+    val filtered = allSessions
+        .filter { it.startedAt >= cutoff }
+        .sortedByDescending { it.startedAt }
 
     var totalSec = 0L
     var startSum = 0
@@ -924,12 +930,13 @@ private suspend fun loadChargingPeriodStats(context: Context, days: Int): Chargi
         }
     }
 
-    val avgStart = if (filtered.isNotEmpty()) startSum / filtered.size else null
+    val count = filtered.count()
+    val avgStart = if (count > 0) startSum / count else null
     val avgEnd = if (endCount > 0) endSum / endCount else null
 
     return ChargingPeriodStats(
         totalDurationSec = totalSec,
-        sessionCount = filtered.size,
+        sessionCount = count,
         avgStartPercent = avgStart,
         avgEndPercent = avgEnd,
         sessions = filtered
