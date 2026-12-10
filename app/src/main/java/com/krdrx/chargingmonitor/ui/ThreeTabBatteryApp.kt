@@ -667,8 +667,8 @@ fun StatisticsScreen(repo: BatteryAnalyticsRepository) {
             ChargingPeriodStats(
                 totalDurationSec = 0L,
                 sessionCount = 0,
-        avgStartPercent = if (starts.isNotEmpty()) kotlin.math.round(starts.sumOf { it.toDouble() } / starts.size).toInt() else null,
-        avgEndPercent = if (ends.isNotEmpty()) kotlin.math.round(ends.sumOf { it.toDouble() } / ends.size).toInt() else null,
+        avgStartPercent = null,
+        avgEndPercent = null,
                 sessions = emptyList()
             )
         )
@@ -903,7 +903,7 @@ private suspend fun loadChargingPeriodStats(context: Context, days: Int): Chargi
     }
 
     val allSessions: List<ChargingSessionEntity> = runCatching {
-        dao.observeRecentSessions(200).first()
+        dao.observeAll().first()
     }.getOrElse { emptyList() }
 
     val filtered = allSessions
