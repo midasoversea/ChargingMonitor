@@ -193,7 +193,7 @@ fun ThreeTabBatteryApp(
                     onToggleDarkTheme = onToggleDarkTheme,
                     shizukuReady = shizukuReady,
                     onRequestShizuku = {
-                        ShizukuBatteryBridge.requestPermission()
+                        ShizukuBatteryBridge.requestOrOpenShizuku(context)
                         shizukuReady = ShizukuBatteryBridge.isReady()
                     }
                 )

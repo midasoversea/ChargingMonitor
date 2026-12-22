@@ -1,6 +1,9 @@
 package com.krdrx.chargingmonitor.monitoring
 
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.widget.Toast
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuRemoteProcess
 import java.io.BufferedReader
@@ -19,6 +22,29 @@ object ShizukuBatteryBridge {
             Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    fun requestOrOpenShizuku(context: Context, code: Int = 2001) {
+        try {
+            if (Shizuku.pingBinder()) {
+                if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                    Shizuku.requestPermission(code)
+                } else {
+                    Toast.makeText(context, "Shizuku sudah aktif & diizinkan", Toast.LENGTH_SHORT).show()
+                }
+                return
+            }
+        } catch (_: Throwable) {
+        }
+
+        val launchIntent = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        if (launchIntent != null) {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(launchIntent)
+            Toast.makeText(context, "Silakan jalankan layanan Shizuku terlebih dahulu", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Aplikasi Shizuku tidak ditemukan di perangkat ini", Toast.LENGTH_SHORT).show()
         }
     }
 
